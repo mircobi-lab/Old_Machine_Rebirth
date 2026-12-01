@@ -73,13 +73,16 @@ void Machine::process (juce::AudioBuffer<float>& buffer)
             {
                 const int d = repeatDrum.load();
                 if (d >= 0)
-                    sampler.trigger (d, (float) repeatVelocity.load() / 127.0f);
+                    sampler.triggerInBlock (d, (float) repeatVelocity.load() / 127.0f, i);
             }
 
             // durante l'avvio contato il metronomo batte comunque: e' tutto
             // quello che si sente in quelle battute
             if (metronomeOn.load() || countingIn)
+            {
                 clickRemaining = (int) (0.02 * rate);
+                clickDelay = i;
+            }
         }
     }
     else
@@ -94,8 +97,11 @@ void Machine::process (juce::AudioBuffer<float>& buffer)
     // il clic del metronomo, generato qui e non da un campione
     if (clickRemaining > 0 && buffer.getNumChannels() > 0)
     {
-        const int n = juce::jmin (clickRemaining, numSamples);
-        for (int i = 0; i < n; ++i)
+        // il clic parte al campione in cui e' caduto il passo, non a inizio blocco
+        const int first = juce::jmin (clickDelay, numSamples);
+        clickDelay = 0;
+        const int n = juce::jmin (clickRemaining + first, numSamples);
+        for (int i = first; i < n; ++i)
         {
             clickPhase += juce::MathConstants<double>::twoPi * 1000.0 / rate;
             const float env = (float) clickRemaining / (float) (0.02 * rate);

@@ -182,8 +182,12 @@ macchina vera.
 
 ## Il sequencer
 
-Conta come la macchina vera: 96 passi per quarto, 99 sequenze, e la sequenza
-gira su se stessa. Pagina SEQUENZA sul display: numero della sequenza, battute,
+Tiene 99 sequenze come la macchina vera, e la sequenza gira su se stessa.
+Conta 960 passi per quarto, dieci volte i 96 dell'MPC60, cosi' quello che si
+suona senza CORREGGI resta dove e' stato suonato. CORREGGI e lo swing invece
+lavorano sulla griglia da 96 dell'MPC60: lo stesso groove, contato piu' fine.
+Ogni colpo parte al suo campione dentro il blocco audio, non all'inizio del
+blocco; lo stesso vale per il note repeat e per il clic del metronomo. Pagina SEQUENZA sul display: numero della sequenza, battute,
 posizione (battuta.quarto) e quanti colpi ci sono dentro.
 
 | Tasto | Cosa fa |
@@ -207,7 +211,9 @@ fondo alla lista e il numero di eventi diventa vero per ultimo, cosi' il filo
 dell'audio legge fino a quel numero e quello che c'e' oltre non lo guarda
 nemmeno. Le modifiche che spostano o togliono roba (cancella, raddoppia,
 dimezza) alzano una bandiera e il filo dell'audio salta quel blocco: un buco di
-pochi millesimi che non si sente.
+pochi millesimi che non si sente. Se il filo dell'audio stava gia' leggendo, chi
+modifica aspetta che finisca, cosi' i due non lavorano mai sulla stessa lista
+nello stesso momento.
 
 ## Come risponde ogni pad
 

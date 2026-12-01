@@ -1,5 +1,7 @@
 #include "SampleEngine.h"
 
+#include <algorithm>
+
 SampleEngine::SampleEngine()
 {
     formats.registerBasicFormats();
@@ -60,7 +62,15 @@ double SampleEngine::incrementFor (const Drum& d) const
     return pitch * d.sourceRate / rate;
 }
 
-void SampleEngine::startVoice (int drumIndex, float velocity)
+void SampleEngine::triggerInBlock (int drumIndex, float velocity, int offset)
+{
+    if (! juce::isPositiveAndBelow (drumIndex, machine::numDrums) || inBlockCount >= maxInBlock)
+        return;
+
+    inBlock[(size_t) inBlockCount++] = { drumIndex, juce::jlimit (0.0f, 1.0f, velocity), juce::jmax (0, offset) };
+}
+
+void SampleEngine::startVoice (int drumIndex, float velocity, int offset)
 {
     if (! juce::isPositiveAndBelow (drumIndex, machine::numDrums))
         return;
@@ -111,6 +121,7 @@ void SampleEngine::startVoice (int drumIndex, float velocity)
     chosen->looping = d.playMode == PlayMode::giro;
     chosen->fadeOut = 0;
     chosen->lowState = 0.0f;
+    chosen->delay = offset;
 }
 
 void SampleEngine::releaseVoices (int drumIndex)
@@ -171,11 +182,23 @@ void SampleEngine::process (juce::AudioBuffer<float>& buffer)
         handle (queue[(size_t) (start2 + i)]);
     fifo.finishedRead (size1 + size2);
 
+    const int numSamples = buffer.getNumSamples();
+
+    // i colpi del sequencer e del note repeat, ognuno al suo campione. In
+    // ordine di tempo, cosi' se due rubano la stessa voce vince l'ultimo.
+    std::sort (inBlock.begin(), inBlock.begin() + inBlockCount,
+               [] (const Hit& a, const Hit& b) { return a.offset < b.offset; });
+    for (int i = 0; i < inBlockCount; ++i)
+    {
+        const auto& hit = inBlock[(size_t) i];
+        startVoice (hit.drum, hit.velocity, juce::jmin (hit.offset, juce::jmax (0, numSamples - 1)));
+    }
+    inBlockCount = 0;
+
     const juce::ScopedTryLock sl (loadLock);
     if (! sl.isLocked())
         return;           // si sta caricando un suono: questo blocco resta muto
 
-    const int numSamples = buffer.getNumSamples();
     const int numChannels = buffer.getNumChannels();
     if (numChannels == 0)
         return;
@@ -222,7 +245,11 @@ void SampleEngine::process (juce::AudioBuffer<float>& buffer)
             coeff = (float) juce::jlimit (0.0005, 0.999, x / (x + 1.0));
         }
 
-        for (int i = 0; i < numSamples; ++i)
+        // una voce partita a meta' blocco aspetta il suo campione
+        const int first = juce::jmin (v.delay, numSamples);
+        v.delay = 0;
+
+        for (int i = first; i < numSamples; ++i)
         {
             int index = (int) v.position;
 

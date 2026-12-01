@@ -8,8 +8,10 @@
 
 // Il sequencer: registra quello che si batte sui pad e lo rifa a tempo.
 //
-// Conta come la macchina vera, 96 passi per battuta (quarto), e tiene 99
-// sequenze. Ogni sequenza e' un pezzo di memoria preso in partenza, cosi' non
+// Tiene 99 sequenze come la macchina vera, ma conta piu' fine: 960 passi per
+// quarto invece dei 96 dell'MPC60, cosi' quello che si suona senza correzione
+// resta dove e' stato suonato. Correzione e swing invece lavorano sulla
+// griglia dell'MPC60, perche' il groove nasce da li'. Ogni sequenza e' un pezzo di memoria preso in partenza, cosi' non
 // si alloca mai mentre si suona.
 //
 // Chi scrive e chi legge stanno su fili diversi: i colpi arrivano dal Push o
@@ -18,11 +20,19 @@
 // vero per ultimo: il filo dell'audio legge fino a quel numero e quello che c'e'
 // oltre non lo guarda nemmeno. Le modifiche che spostano o togliono roba
 // alzano una bandiera e il filo dell'audio salta quel blocco: un buco di pochi
-// millesimi che non si sente.
+// millesimi che non si sente. Se il filo dell'audio sta gia' leggendo quando
+// la bandiera si alza, chi modifica aspetta che finisca: e' questione di
+// microsecondi, e il filo dell'audio non aspetta mai nessuno.
+//
+// Ogni colpo parte al suo campione dentro il blocco, non all'inizio del
+// blocco: con blocchi da 512 la differenza arriva a 11 millesimi, e si sente
+// nello swing.
 class Sequencer
 {
 public:
-    static constexpr int ticksPerBeat = 96;
+    static constexpr int ticksPerBeat = 960;
+    static constexpr int mpcTicksPerBeat = 96;       // la griglia dell'MPC60
+    static constexpr int ticksPerMpcTick = ticksPerBeat / mpcTicksPerBeat;
     static constexpr int beatsPerBar = 4;
     static constexpr int ticksPerBar = ticksPerBeat * beatsPerBar;
     static constexpr int numSequences = 99;
@@ -133,7 +143,9 @@ private:
     int lengthInTicks() const;
     int quantised (int tick) const;
     int swungTick (int tick) const;
-    void fire (SampleEngine&, int fromTick, int toTick);
+    void fire (SampleEngine&, double fromTicks, double blockTicks, double ticksPerSample, int numSamples);
+    void beginEdit();
+    void endEdit();
 
     // Le 99 sequenze stanno nel mucchio, non dentro l'oggetto: in tutto sono
     // un paio di megabyte, e una macchina creata sulla pila li farebbe
@@ -141,7 +153,7 @@ private:
     // prende una volta sola, quando la macchina nasce, quindi il filo
     // dell'audio continua a non allocare niente.
     std::unique_ptr<Sequence[]> sequences { new Sequence[numSequences] };
-    int current = 0;
+    std::atomic<int> current { 0 };
 
     double rate = 44100.0;
     double ticks = 0.0;                      // posizione, in passi
@@ -150,6 +162,7 @@ private:
     std::atomic<bool> recording { false };
     std::atomic<bool> overdub { false };
     std::atomic<bool> editing { false };
+    std::atomic<bool> reading { false };     // il filo dell'audio sta scorrendo gli eventi
     std::atomic<bool> correct { true };
     std::atomic<int> triggered { -1 };
     std::atomic<bool> stopPressedOnce { false };

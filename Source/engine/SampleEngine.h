@@ -25,6 +25,12 @@ public:
 
     void trigger (int drumIndex, float velocity);     // velocity 0..1
 
+    // Il colpo che nasce dentro il filo dell'audio (sequencer, note repeat),
+    // con il campione preciso del blocco in cui deve partire. Si chiama solo da
+    // quel filo e prima di process(): la coda di trigger() ha un solo
+    // scrittore, il filo dei messaggi, e qui non la si tocca.
+    void triggerInBlock (int drumIndex, float velocity, int offset);
+
     // Il pad e' stato mollato: conta solo per i suoni tenuti, gli altri
     // tirano dritto fino in fondo.
     void release (int drumIndex);
@@ -75,12 +81,13 @@ private:
         bool looping = false;
         int fadeOut = 0;          // campioni che restano prima di spegnersi
         float lowState = 0.0f;    // memoria del filtro, una per voce
+        int delay = 0;            // campioni di silenzio prima di partire, in questo blocco
     };
 
     // velocity negativa vuol dire "pad mollato"
-    struct Hit { int drum = 0; float velocity = 0.0f; };
+    struct Hit { int drum = 0; float velocity = 0.0f; int offset = 0; };
 
-    void startVoice (int drumIndex, float velocity);
+    void startVoice (int drumIndex, float velocity, int offset = 0);
     void releaseVoices (int drumIndex);
     static constexpr int fadeLength = 220;     // cinque millesimi a 44100
     double incrementFor (const Drum&) const;
@@ -92,6 +99,11 @@ private:
     static constexpr int queueSize = 256;
     juce::AbstractFifo fifo { queueSize };
     std::array<Hit, queueSize> queue;
+
+    // i colpi del filo dell'audio per il blocco che sta per suonare
+    static constexpr int maxInBlock = 64;
+    std::array<Hit, maxInBlock> inBlock;
+    int inBlockCount = 0;
 
     mutable juce::CriticalSection loadLock;
     juce::AudioFormatManager formats;

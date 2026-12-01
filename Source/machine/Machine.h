@@ -245,6 +245,7 @@ private:
     double rate = 44100.0;
     double clickPhase = 0.0;
     int clickRemaining = 0;
+    int clickDelay = 0;                 // da che campione del blocco parte il clic
     double samplesPerStep = 0.0;
     double stepCounter = 0.0;
     std::atomic<bool> repeatRunning { false };

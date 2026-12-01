@@ -3,6 +3,10 @@
 
 #include <juce_core/juce_core.h>
 
+#include <atomic>
+#include <cmath>
+#include <thread>
+
 // Il sequencer. Si fa girare il filo dell'audio a mano, un blocco alla volta,
 // e si conta quante volte il campionatore viene chiamato.
 class SequencerTests final : public juce::UnitTest
@@ -46,6 +50,24 @@ public:
         }
 
         return hits;
+    }
+
+    // Il primo campione che suona, contato dall'inizio, facendo girare il
+    // sequencer a blocchi della misura data.
+    static int firstSoundAt (Sequencer& seq, SampleEngine& engine, int blockSize, int maxSamples)
+    {
+        juce::AudioBuffer<float> buffer (2, blockSize);
+        for (int done = 0; done < maxSamples; done += blockSize)
+        {
+            seq.process (blockSize, 120.0, engine);
+            buffer.clear();
+            engine.process (buffer);
+
+            for (int i = 0; i < blockSize; ++i)
+                if (std::abs (buffer.getSample (0, i)) > 0.01f)
+                    return done + i;
+        }
+        return -1;
     }
 
     void runTest() override
@@ -303,6 +325,107 @@ public:
             }
 
             expect (m.selectedDrumIndex() >= 0 && m.selectedDrumIndex() < machine::numDrums);
+        }
+
+        // A 120 al quarto un passo da 960 dura 44100 / 1920 campioni.
+        const auto sampleOfTick = [] (double tick) { return (int) (tick * rate / (2.0 * Sequencer::ticksPerBeat)); };
+
+        beginTest ("ogni colpo parte al suo campione, non all'inizio del blocco");
+        {
+            for (int blockSize : { 64, 512, 1024 })
+            {
+                Sequencer seq;
+                SampleEngine engine;
+                seq.prepare (rate);
+                engine.prepare (rate);
+                loadBeep (engine, 0);
+
+                seq.setBars (1);
+                const int tick = Sequencer::ticksPerBeat + Sequencer::ticksPerBeat / 4;   // un quarto e un sedicesimo
+                seq.setHit (0, tick, 127);
+                seq.play();
+
+                const int expected = sampleOfTick (tick);
+                const int heard = firstSoundAt (seq, engine, blockSize, (int) rate);
+                expect (std::abs (heard - expected) <= 1,
+                        "blocco " + juce::String (blockSize) + ": atteso " + juce::String (expected)
+                            + ", sentito " + juce::String (heard));
+            }
+        }
+
+        beginTest ("lo swing sposta il colpo di quanto lo sposterebbe l'MPC60");
+        {
+            Sequencer seq;
+            SampleEngine engine;
+            seq.prepare (rate);
+            engine.prepare (rate);
+            loadBeep (engine, 0);
+
+            seq.setBars (1);
+            seq.setSwing (66);
+            seq.setHit (0, Sequencer::ticksPerBeat / 4, 127);     // il secondo sedicesimo
+            seq.play();
+
+            // sulla griglia da 96: 24 * 16 / 50 = 7,68, cioe' 7 passi dell'MPC60
+            const int shifted = Sequencer::ticksPerBeat / 4 + 7 * Sequencer::ticksPerMpcTick;
+            const int heard = firstSoundAt (seq, engine, 256, (int) rate);
+            expect (std::abs (heard - sampleOfTick (shifted)) <= 1,
+                    "atteso " + juce::String (sampleOfTick (shifted)) + ", sentito " + juce::String (heard));
+        }
+
+        beginTest ("senza correzione il colpo resta dove e' stato suonato");
+        {
+            Sequencer seq;
+            SampleEngine engine;
+            seq.prepare (rate);
+            engine.prepare (rate);
+            seq.setBars (1);
+            seq.setTimingCorrect (false);
+            seq.toggleRecord();
+
+            // 1000 campioni a 120 sono 43,5 passi da 960: con 96 sarebbero stati 4
+            seq.process (1000, 120.0, engine);
+            seq.recordHit (0, 100);
+            expectEquals (seq.eventAt (0).tick, 43);
+
+            seq.setTimingCorrect (true);       // al sedicesimo torna sull'inizio
+            seq.recordHit (0, 100);
+            expectEquals (seq.eventAt (1).tick, 0);
+        }
+
+        beginTest ("cambiare sequenza mentre suona non perde il filo");
+        {
+            Sequencer seq;
+            SampleEngine engine;
+            seq.prepare (rate);
+            engine.prepare (rate);
+            loadBeep (engine, 0);
+            seq.setHit (0, 0, 100);
+            seq.play();
+
+            std::atomic<bool> stop { false };
+            std::thread audio ([&]
+            {
+                juce::AudioBuffer<float> buffer (2, 64);
+                while (! stop.load())
+                {
+                    seq.process (64, 300.0, engine);
+                    buffer.clear();
+                    engine.process (buffer);
+                }
+            });
+
+            for (int i = 0; i < 2000; ++i)
+            {
+                seq.setSequence (i % 3);
+                seq.setHit (1, (i * 37) % Sequencer::ticksPerBar, 90);
+                if (i % 50 == 0)
+                    seq.eraseDrum (1);
+            }
+
+            stop.store (true);
+            audio.join();
+            expect (seq.eventCount (0) >= 1);
         }
     }
 };

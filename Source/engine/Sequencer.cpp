@@ -1,5 +1,23 @@
 #include "Sequencer.h"
 
+#include <thread>
+
+// Chi modifica alza la bandiera e poi aspetta che il filo dell'audio, se stava
+// gia' leggendo, abbia finito il blocco. Il filo dell'audio fa il contrario:
+// dice che legge e poi guarda la bandiera. Con gli atomici in ordine sequenziale
+// almeno uno dei due vede l'altro, quindi non leggono e scrivono mai insieme.
+void Sequencer::beginEdit()
+{
+    editing.store (true);
+    while (reading.load())
+        std::this_thread::yield();
+}
+
+void Sequencer::endEdit()
+{
+    editing.store (false);
+}
+
 void Sequencer::prepare (double sampleRate)
 {
     rate = sampleRate > 0 ? sampleRate : 44100.0;
@@ -83,11 +101,11 @@ void Sequencer::setSequence (int index)
     if (! juce::isPositiveAndBelow (index, numSequences))
         return;
 
-    editing.store (true);
+    beginEdit();
     current = index;
     ticks = 0.0;
     shownTicks.store (0.0);
-    editing.store (false);
+    endEdit();
 }
 
 void Sequencer::setCountInBars (int bars)
@@ -169,10 +187,10 @@ void Sequencer::stop()
 
 void Sequencer::rewind()
 {
-    editing.store (true);
+    beginEdit();
     ticks = 0.0;
     shownTicks.store (0.0);
-    editing.store (false);
+    endEdit();
     stopPressedOnce.store (false);
 }
 
@@ -233,7 +251,7 @@ void Sequencer::eraseDrum (int drum)
 {
     auto& sequence = sequences[current];
 
-    editing.store (true);
+    beginEdit();
 
     int kept = 0;
     const int count = sequence.count.load();
@@ -242,7 +260,7 @@ void Sequencer::eraseDrum (int drum)
             sequence.events[(size_t) kept++] = sequence.events[(size_t) i];
 
     sequence.count.store (kept);
-    editing.store (false);
+    endEdit();
 }
 
 bool Sequencer::hasHit (int drum, int tick, int window) const
@@ -294,7 +312,7 @@ void Sequencer::removeHit (int drum, int tick, int window)
     auto& sequence = sequences[current];
     const int length = lengthInTicks();
 
-    editing.store (true);
+    beginEdit();
 
     int kept = 0;
     const int count = sequence.count.load();
@@ -315,7 +333,7 @@ void Sequencer::removeHit (int drum, int tick, int window)
     }
 
     sequence.count.store (kept);
-    editing.store (false);
+    endEdit();
 }
 
 bool Sequencer::toggleHit (int drum, int tick, int window, int velocity)
@@ -332,9 +350,9 @@ bool Sequencer::toggleHit (int drum, int tick, int window, int velocity)
 
 void Sequencer::clearSequence()
 {
-    editing.store (true);
+    beginEdit();
     sequences[current].count.store (0);
-    editing.store (false);
+    endEdit();
 }
 
 void Sequencer::newSequence()
@@ -360,13 +378,13 @@ void Sequencer::copyTo (int destination)
     auto& to = sequences[destination];
     const int count = from.count.load();
 
-    editing.store (true);
+    beginEdit();
     for (int i = 0; i < count; ++i)
         to.events[(size_t) i] = from.events[(size_t) i];
 
     to.barCount.store (from.barCount.load());
     to.count.store (count);
-    editing.store (false);
+    endEdit();
 }
 
 void Sequencer::doubleLength()
@@ -379,7 +397,7 @@ void Sequencer::doubleLength()
     if (newBars == bars() || count * 2 > maxEvents)
         return;
 
-    editing.store (true);
+    beginEdit();
 
     for (int i = 0; i < count; ++i)
     {
@@ -390,7 +408,7 @@ void Sequencer::doubleLength()
 
     sequence.barCount.store (newBars);
     sequence.count.store (count * 2);
-    editing.store (false);
+    endEdit();
 }
 
 void Sequencer::halveLength()
@@ -402,7 +420,7 @@ void Sequencer::halveLength()
 
     const int length = newBars * ticksPerBar;
 
-    editing.store (true);
+    beginEdit();
 
     int kept = 0;
     const int count = sequence.count.load();
@@ -412,7 +430,7 @@ void Sequencer::halveLength()
 
     sequence.barCount.store (newBars);
     sequence.count.store (kept);
-    editing.store (false);
+    endEdit();
 }
 
 int Sequencer::swungTick (int tick) const
@@ -420,21 +438,24 @@ int Sequencer::swungTick (int tick) const
     if (swingPercent <= 50)
         return tick;
 
-    // lo swing sposta in avanti i sedicesimi dispari
+    // lo swing sposta in avanti i sedicesimi dispari, di quanto lo sposterebbe
+    // l'MPC60 sulla sua griglia da 96: stessi numeri di prima, contati piu' fini
     const int step = ticksPerBeat / 4;
     const int which = tick / step;
     if (which % 2 == 0)
         return tick;
 
-    const double shift = (double) step * (double) (swingPercent - 50) / 50.0;
-    return tick + (int) shift;
+    const int mpcStep = mpcTicksPerBeat / 4;
+    const int mpcShift = (int) ((double) mpcStep * (double) (swingPercent - 50) / 50.0);
+    return tick + mpcShift * ticksPerMpcTick;
 }
 
-void Sequencer::fire (SampleEngine& engine, int fromTick, int toTick)
+void Sequencer::fire (SampleEngine& engine, double fromTicks, double blockTicks,
+                      double ticksPerSample, int numSamples)
 {
-    auto& sequence = sequences[current];
+    auto& sequence = sequences[current.load()];
     const int count = sequence.count.load();
-    const int length = lengthInTicks();
+    const double length = (double) lengthInTicks();
 
     for (int i = 0; i < count; ++i)
     {
@@ -442,14 +463,16 @@ void Sequencer::fire (SampleEngine& engine, int fromTick, int toTick)
         if (e.velocity <= 0)
             continue;
 
-        int at = swungTick (e.tick) % length;
+        // quanto manca al colpo dall'inizio del blocco, girando in fondo
+        double ahead = (double) (swungTick (e.tick) % (int) length) - fromTicks;
+        if (ahead < 0.0)
+            ahead += length;
 
-        const bool due = fromTick <= toTick ? (at >= fromTick && at < toTick)
-                                            : (at >= fromTick || at < toTick);   // giro finito
-        if (! due)
+        if (ahead >= blockTicks)
             continue;
 
-        engine.trigger (e.drum, (float) e.velocity / 127.0f);
+        const int offset = juce::jlimit (0, numSamples - 1, (int) (ahead / ticksPerSample));
+        engine.triggerInBlock (e.drum, (float) e.velocity / 127.0f, offset);
         triggered.store (e.drum);
     }
 }
@@ -459,8 +482,17 @@ void Sequencer::process (int numSamples, double bpm, SampleEngine& engine)
     if (numSamples <= 0)
         return;
 
-    if (! playing.load() || editing.load())
+    if (! playing.load())
         return;
+
+    reading.store (true);
+    if (editing.load())
+    {
+        reading.store (false);
+        return;
+    }
+
+    struct Done { std::atomic<bool>& flag; ~Done() { flag.store (false); } } done { reading };
 
     const double beatsPerSecond = juce::jmax (20.0, bpm) / 60.0;
     const double ticksPerSample = beatsPerSecond * (double) ticksPerBeat * speedFactor / rate;
@@ -478,8 +510,9 @@ void Sequencer::process (int numSamples, double bpm, SampleEngine& engine)
 
     const int length = lengthInTicks();
 
-    const int from = (int) ticks % length;
-    ticks += ticksPerSample * numSamples;
+    const double from = std::fmod (ticks, (double) length);
+    const double blockTicks = ticksPerSample * numSamples;
+    ticks = from + blockTicks;
 
     bool wrapped = false;
     while (ticks >= length)
@@ -488,12 +521,9 @@ void Sequencer::process (int numSamples, double bpm, SampleEngine& engine)
         wrapped = true;
     }
 
-    const int to = (int) ticks % length;
-
     shownTicks.store (ticks);
 
-    if (from != to)
-        fire (engine, from, to);
+    fire (engine, from, blockTicks, ticksPerSample, numSamples);
 
     // finito il giro, nel brano si passa al pezzo dopo
     if (wrapped && song.load() && songSteps > 0)
