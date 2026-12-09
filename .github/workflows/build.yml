@@ -147,3 +147,22 @@ jobs:
         with:
           name: Old-Machine-Rebirth-Windows-x64
           path: Old-Machine-Rebirth-Windows-x64.zip
+
+  release:
+    name: Release (solo sui tag v*)
+    if: startsWith(github.ref, 'refs/tags/v')
+    needs: [test, app, linux, windows]
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          path: dist
+          merge-multiple: true
+      - name: Pubblica la release
+        uses: softprops/action-gh-release@v2
+        with:
+          name: Old Machine Rebirth ${{ github.ref_name }}
+          files: |
+            dist/Old-Machine-Rebirth-macOS-Intel.zip
+            dist/Old-Machine-Rebirth-Linux-x86_64.tar.gz
+            dist/Old-Machine-Rebirth-Windows-x64.zip
