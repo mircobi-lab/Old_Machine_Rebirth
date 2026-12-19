@@ -937,6 +937,16 @@ std::optional<machine::PadRef> MainComponent::padAt (juce::Point<int> point) con
 void MainComponent::paint (juce::Graphics& g)
 {
     g.fillAll (juce::Colours::black);
+    // livrea: linea in alto che ricorda lo strumento originale (crema del corpo, grigio dei pad e rosso del logo dell'MPC60)
+    {
+        struct Part { juce::Colour c; float weight; };
+        const Part parts[] = { { juce::Colour (0xffe6dcc3), 6.f }, { juce::Colour (0xff8e8f8c), 3.f }, { juce::Colour (0xffc8202a), 1.f } };
+        const float w = (float) getWidth(), h = 4.f;
+        float total = 0.f, x = 0.f;
+        for (const auto& pt : parts) total += pt.weight;
+        for (const auto& pt : parts) { const float pw = w * pt.weight / total; g.setColour (pt.c); g.fillRect (x, 0.f, pw + 1.f, h); x += pw; }
+        g.setColour (juce::Colours::black.withAlpha (.6f)); g.fillRect (0.f, h, w, 1.f);
+    }
     brand.paintPrinted (g, brandArea, "REBIRTH");
     brand.paintDebossed (g, debossArea);
 
